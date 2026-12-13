@@ -1,5 +1,9 @@
 # 轻预览（LightPreview）
 
+**[下载轻预览 1.4（DMG，推荐）](https://github.com/chenxiaoxing2001/LightPreview/releases/download/v1.4/LightPreview-1.4.dmg)** · [ZIP 备选](https://github.com/chenxiaoxing2001/LightPreview/releases/download/v1.4/LightPreview-1.4-mac.zip) · [安装说明与校验值](https://github.com/chenxiaoxing2001/LightPreview/releases/tag/v1.4)
+
+支持 macOS 11 及以上（Apple 芯片和 Intel）。打开 DMG，将「轻预览」拖入「应用程序」即可安装。应用未经 Apple 公证，首次打开如遇提示，请参阅安装说明。
+
 从 GitHub 下载源码后，请先在项目根目录运行 `chmod +x build.sh install.sh package.sh`，再执行下方脚本。
 
 一个照着 macOS「预览」的观感做的小图片浏览器：双击打开一张图，就能用 **← →** 方向键或**触控板双指左右滑动**，在同一个文件夹里的图片之间翻看。
