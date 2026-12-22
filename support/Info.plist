@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.4</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>7</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
@@ -43,7 +43,6 @@
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>public.image</string>
 				<string>public.jpeg</string>
 				<string>public.png</string>
 				<string>com.compuserve.gif</string>
@@ -54,7 +53,45 @@
 				<string>org.webmproject.webp</string>
 				<string>public.avif</string>
 				<string>com.microsoft.ico</string>
+				<string>public.image</string>
 			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>JFIF 图片</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>local.lightpreview.jfif</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>local.lightpreview.jfif</string>
+			<key>UTTypeDescription</key>
+			<string>JPEG File Interchange Format (JFIF)</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.jpeg</string>
+				<string>public.image</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>jfif</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>image/jpeg</string>
+				</array>
+			</dict>
 		</dict>
 	</array>
 </dict>

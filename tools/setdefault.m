@@ -9,7 +9,7 @@
 
 static NSArray<NSString *> *LPCommonImageExtensions(void) {
     // 常用的位图格式；RAW / PSD / SVG 留给各自的专业工具，不动。
-    return @[@"jpg", @"jpeg", @"png", @"gif", @"heic", @"heif", @"tif", @"tiff",
+    return @[@"jpg", @"jpeg", @"jfif", @"png", @"gif", @"heic", @"heif", @"tif", @"tiff",
              @"bmp", @"webp", @"avif", @"ico"];
 }
 

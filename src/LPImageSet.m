@@ -63,7 +63,6 @@ static NSString *const LPLastFolderKey = @"LightPreviewLastFolder";
             [folders addObject:[url URLByDeletingLastPathComponent].path ?: @""];
         }
         if (folders.count > 1) {
-            // 跨目录多选：只展示选中的这些文件
             NSMutableArray<NSURL *> *picked = [NSMutableArray array];
             for (NSURL *url in urls) {
                 if ([LPImageSet isImageURL:url]) { [picked addObject:url]; }
@@ -95,6 +94,27 @@ static NSString *const LPLastFolderKey = @"LightPreviewLastFolder";
     if (self.index >= (NSInteger)self.files.count) {
         self.index = (NSInteger)self.files.count - 1;
     }
+    return YES;
+}
+
+- (BOOL)insertItemAtURL:(NSURL *)url index:(NSInteger)index {
+    if (url == nil) { return NO; }
+    NSURL *std = [url URLByStandardizingPath];
+    NSMutableArray<NSURL *> *mutable = self.files ? [self.files mutableCopy] : [NSMutableArray array];
+
+    // 避免重复插入同一路径
+    NSUInteger existing = [mutable indexOfObjectPassingTest:^BOOL(NSURL *candidate, NSUInteger idx, BOOL *stop) {
+        return [[candidate URLByStandardizingPath].path isEqualToString:std.path];
+    }];
+    if (existing != NSNotFound) {
+        self.index = (NSInteger)existing;
+        return YES;
+    }
+
+    NSInteger safeIndex = MAX(0, MIN(index, (NSInteger)mutable.count));
+    [mutable insertObject:std atIndex:(NSUInteger)safeIndex];
+    self.files = mutable;
+    self.index = safeIndex;
     return YES;
 }
 
@@ -149,6 +169,20 @@ static NSString *const LPLastFolderKey = @"LightPreviewLastFolder";
         if ([isRegular isKindOfClass:[NSNumber class]] && ![isRegular boolValue]) { return NO; }
     }
 
+    NSString *ext = url.pathExtension.lowercaseString;
+    static NSSet<NSString *> *knownExts = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        knownExts = [NSSet setWithArray:@[
+            @"png", @"jpg", @"jpeg", @"jfif", @"jpe", @"gif", @"heic", @"heif",
+            @"tif", @"tiff", @"bmp", @"webp", @"avif", @"ico", @"apng",
+            @"dng", @"cr2", @"cr3", @"nef", @"arw", @"orf", @"rw2", @"raf"
+        ]];
+    });
+    if (ext.length > 0 && [knownExts containsObject:ext]) {
+        return YES;
+    }
+
     id contentType = nil;
     if ([url getResourceValue:&contentType forKey:NSURLContentTypeKey error:NULL]) {
         if ([contentType isKindOfClass:[UTType class]]) {
@@ -156,8 +190,8 @@ static NSString *const LPLastFolderKey = @"LightPreviewLastFolder";
         }
     }
 
-    if (url.pathExtension.length == 0) { return NO; }
-    UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
+    if (ext.length == 0) { return NO; }
+    UTType *type = [UTType typeWithFilenameExtension:ext];
     return (type != nil) && [type conformsToType:UTTypeImage];
 }
 

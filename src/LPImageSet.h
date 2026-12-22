@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 文件已经进废纸篓之后，把它从序列里去掉，选中项落到下一张。
 - (BOOL)removeCurrentItem;
 
+/// 撤销移到废纸篓后，把文件插回原来的位置并选中它。
+- (BOOL)insertItemAtURL:(NSURL *)url index:(NSInteger)index;
+
 - (BOOL)step:(NSInteger)delta;
 - (BOOL)goToIndex:(NSInteger)index;
 

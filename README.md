@@ -1,10 +1,10 @@
 # 轻预览（LightPreview）
 
-**[下载轻预览 1.4（DMG，推荐）](https://github.com/chenxiaoxing2001/LightPreview/releases/download/v1.4/LightPreview-1.4.dmg)** · [ZIP 备选](https://github.com/chenxiaoxing2001/LightPreview/releases/download/v1.4/LightPreview-1.4-mac.zip) · [安装说明与校验值](https://github.com/chenxiaoxing2001/LightPreview/releases/tag/v1.4)
+**[下载轻预览 2.0 · macOS 通用版 DMG](https://github.com/chenxiaoxing2001/LightPreview/releases/download/v2.0/2.0.dmg)** · [使用说明](使用说明.txt) · [更新内容与 SHA-256 校验值](https://github.com/chenxiaoxing2001/LightPreview/releases/tag/v2.0)
 
 支持 macOS 11 及以上（Apple 芯片和 Intel）。打开 DMG，将「轻预览」拖入「应用程序」即可安装。应用未经 Apple 公证，首次打开如遇提示，请参阅安装说明。
 
-从 GitHub 下载源码后，请先在项目根目录运行 `chmod +x build.sh install.sh package.sh`，再执行下方脚本。
+从源码构建时，请在项目根目录运行下方脚本。
 
 一个照着 macOS「预览」的观感做的小图片浏览器：双击打开一张图，就能用 **← →** 方向键或**触控板双指左右滑动**，在同一个文件夹里的图片之间翻看。
 
@@ -43,7 +43,6 @@ macOS 自带的「预览」一次只认一个文件，方向键也不会换到�
 ## 本机构建与安装
 
 ```sh
-cd 轻预览
 ./build.sh          # 产出通用版 build/轻预览.app（arm64 + x86_64）
 ./install.sh        # 装到 ~/Applications 并打开（加 --system 则装到 /Applications）
 ```
@@ -122,6 +121,7 @@ RAW / PSD / SVG 不动，留给各自的专业工具。想改回系统「预览�
 
 ## 版本记录
 
+- **2.0**：支持多帧动图播放。按 `⌘T` 可打开缩略图导航，`⌘I` 可查看图片信息，`⌘Z` 可撤销移到废纸篓。新增预览旋转、拖拽平移和拷贝图片，并改进了液态玻璃外观和图片缓存。
 - **1.4**：加「移到废纸篓」（工具栏按钮 / ⌘⌫），删完自动接上下张；「轻预览」和版本号字号调大。
 - **1.3**：工具栏改成图标+文字；加了打印按钮和右上角的胶囊外观开关；新增「液态玻璃」外观（真模糊 + 流动光斑 + 高光，默认开启、可一键切回经典外观并被记住）；标题区显示「轻预览 + 版本号 + 文件名」。
 - **1.2**：加上打印（⌘P，系统打印面板 + 实时预览），按 DPI 取自然尺寸、超页等比缩小、透明底铺白。
@@ -166,6 +166,6 @@ clang -fobjc-arc -Isrc -framework Cocoa -framework QuartzCore -framework Uniform
 
 ## 已知限制
 
-- 动图（GIF/WebP 动画）只显示第一帧。
-- 不做编辑：没有裁剪、旋转、标注。
+- 动图播放最多载入 240 帧。
+- 旋转只改变预览方向，不修改原文件；不提供裁剪或标注。
 - 只认「同一个文件夹」，不做递归相册、不支持子目录树。

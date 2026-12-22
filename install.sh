@@ -31,5 +31,15 @@ mkdir -p "$TARGET_DIR"
 rm -rf "$DEST"
 cp -R "$APP" "$DEST"
 
-echo "已安装到 $DEST"
+# 重新注册 LaunchServices 并刷新 QuickLook 缩略图缓存，确保 PNG / JFIF 等所有支持格式在访达正常显示预览图
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ -x "$LSREGISTER" ]; then
+    "$LSREGISTER" -f "$DEST" >/dev/null 2>&1 || true
+fi
+if command -v qlmanage >/dev/null 2>&1; then
+    qlmanage -r >/dev/null 2>&1 || true
+    qlmanage -r cache >/dev/null 2>&1 || true
+fi
+
+echo "已安装到 $DEST（已刷新访达缩略图缓存）"
 open "$DEST"

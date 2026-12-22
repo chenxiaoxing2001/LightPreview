@@ -37,8 +37,11 @@ mkdir -p "$ICONSET" "$BUILD/tools"
 clang "${COMMON[@]}" -target "arm64-apple-macos${MIN_MACOS}" -framework Cocoa \
     -o "$BUILD/tools/makeicon" "$ROOT/tools/makeicon.m"
 "$BUILD/tools/makeicon" "$ICONSET"
-if command -v iconutil >/dev/null 2>&1; then
-    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+if command -v iconutil >/dev/null 2>&1 && iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null; then
+    echo "    图标生成成功"
+elif [ -f "$ROOT/support/AppIcon.icns" ]; then
+    cp "$ROOT/support/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+    echo "    已复用 support/AppIcon.icns"
 fi
 
 echo "==> 签名（ad-hoc）"

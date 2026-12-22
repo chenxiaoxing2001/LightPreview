@@ -3,16 +3,25 @@
 #import "LPImageCanvasView.h"
 #import "LPImagePrinter.h"
 #import "LPImageSet.h"
+#import "LPInfoPanelView.h"
 #import "LPLiquidGlassView.h"
+#import "LPThumbnailBarView.h"
 #import "LPTitleView.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSString *const LPGlassDefaultsKey = @"LightPreviewLiquidGlass";
+static NSString *const LPThumbnailBarDefaultsKey = @"LightPreviewShowThumbnails";
+
+static const CGFloat LPThumbBarHeight = 58.0;
+static const CGFloat LPThumbBarBottomMargin = 14.0;
 
 static NSToolbarItemIdentifier const LPItemTitle = @"LightPreview.title";
 static NSToolbarItemIdentifier const LPItemPrevious = @"LightPreview.previous";
 static NSToolbarItemIdentifier const LPItemNext = @"LightPreview.next";
+static NSToolbarItemIdentifier const LPItemRotateLeft = @"LightPreview.rotateLeft";
+static NSToolbarItemIdentifier const LPItemRotateRight = @"LightPreview.rotateRight";
+static NSToolbarItemIdentifier const LPItemInfo = @"LightPreview.info";
 static NSToolbarItemIdentifier const LPItemPrint = @"LightPreview.print";
 static NSToolbarItemIdentifier const LPItemFit = @"LightPreview.fit";
 static NSToolbarItemIdentifier const LPItemActual = @"LightPreview.actual";
@@ -20,14 +29,29 @@ static NSToolbarItemIdentifier const LPItemReveal = @"LightPreview.reveal";
 static NSToolbarItemIdentifier const LPItemTrash = @"LightPreview.trash";
 static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 
+@interface LPTrashRecord : NSObject
+@property (nonatomic, strong) NSURL *originalURL;
+@property (nonatomic, strong) NSURL *trashedURL;
+@property (nonatomic, assign) NSInteger originalIndex;
+@end
+
+@implementation LPTrashRecord
+@end
+
 @interface LPViewerWindowController () <NSWindowDelegate, NSToolbarDelegate, LPImageCanvasDelegate, NSMenuItemValidation>
 @property (nonatomic, strong) NSView *containerView;
 @property (nonatomic, strong) LPLiquidGlassView *glassView;
 @property (nonatomic, strong) LPImageCanvasView *canvas;
 @property (nonatomic, strong) LPTitleView *titleView;
 @property (nonatomic, strong) LPGlassToggleView *glassToggle;
+@property (nonatomic, strong) LPInfoPanelView *infoPanel;
+@property (nonatomic, strong) LPThumbnailBarView *thumbnailBar;
+@property (nonatomic, strong) NSLayoutConstraint *thumbBarWidthConstraint;
 @property (nonatomic, strong) LPImageSet *imageSet;
+@property (nonatomic, strong) NSMutableArray<LPTrashRecord *> *trashUndoStack;
 @property (nonatomic, assign) BOOL liquidGlassEnabled;
+@property (nonatomic, assign) BOOL infoPanelVisible;
+@property (nonatomic, assign) BOOL thumbnailBarEnabled;
 @end
 
 @implementation LPViewerWindowController
@@ -44,7 +68,7 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     window.title = @"轻预览";
     window.titleVisibility = NSWindowTitleHidden;
     window.titlebarAppearsTransparent = YES;
-    window.minSize = NSMakeSize(520, 380);
+    window.minSize = NSMakeSize(560, 400);
     window.toolbarStyle = NSWindowToolbarStyleUnified;
     window.releasedWhenClosed = NO;
     window.tabbingMode = NSWindowTabbingModeDisallowed;
@@ -52,6 +76,7 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     self = [super initWithWindow:window];
     if (self) {
         _imageSet = [[LPImageSet alloc] init];
+        _trashUndoStack = [NSMutableArray array];
 
         _containerView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1080, 720)];
         _containerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -71,6 +96,39 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
             return [weakSelf.imageSet urlAtOffset:delta];
         };
 
+        // 轻量悬浮信息面板（⌘I）
+        _infoPanel = [[LPInfoPanelView alloc] initWithFrame:NSZeroRect];
+        _infoPanel.translatesAutoresizingMaskIntoConstraints = NO;
+        _infoPanel.hidden = YES;
+        [_containerView addSubview:_infoPanel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_infoPanel.topAnchor constraintEqualToAnchor:_containerView.topAnchor constant:62.0],
+            [_infoPanel.trailingAnchor constraintEqualToAnchor:_containerView.trailingAnchor constant:-16.0],
+        ]];
+
+        // 底部悬浮多图缩略图导航条（⌘T）
+        _thumbnailBar = [[LPThumbnailBarView alloc] initWithFrame:NSZeroRect loader:_canvas.loader];
+        _thumbnailBar.translatesAutoresizingMaskIntoConstraints = NO;
+        _thumbnailBar.hidden = YES;
+        _thumbnailBar.onSelectIndex = ^(NSInteger index) {
+            typeof(self) strongSelf = weakSelf;
+            if (strongSelf == nil) { return; }
+            NSInteger oldIndex = strongSelf.imageSet.index;
+            if ([strongSelf.imageSet goToIndex:index]) {
+                [strongSelf showCurrentWithDirection:(index > oldIndex ? 1 : -1)];
+            }
+        };
+        [_containerView addSubview:_thumbnailBar];
+
+        _thumbBarWidthConstraint = [_thumbnailBar.widthAnchor constraintLessThanOrEqualToAnchor:_containerView.widthAnchor constant:-32.0];
+        [NSLayoutConstraint activateConstraints:@[
+            [_thumbnailBar.centerXAnchor constraintEqualToAnchor:_containerView.centerXAnchor],
+            [_thumbnailBar.bottomAnchor constraintEqualToAnchor:_containerView.bottomAnchor constant:-LPThumbBarBottomMargin],
+            [_thumbnailBar.heightAnchor constraintEqualToConstant:LPThumbBarHeight],
+            _thumbBarWidthConstraint,
+        ]];
+
         window.delegate = self;
         window.contentView = _containerView;
 
@@ -88,12 +146,17 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 
         [self applySensibleFrameToWindow:window];
 
-        BOOL storedGlass = YES;
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        BOOL storedGlass = YES;
         if ([defaults objectForKey:LPGlassDefaultsKey] != nil) {
             storedGlass = [defaults boolForKey:LPGlassDefaultsKey];
         }
         [self setLiquidGlassEnabled:storedGlass animated:NO];
+
+        _thumbnailBarEnabled = YES;
+        if ([defaults objectForKey:LPThumbnailBarDefaultsKey] != nil) {
+            _thumbnailBarEnabled = [defaults boolForKey:LPThumbnailBarDefaultsKey];
+        }
 
         [window makeFirstResponder:_canvas];
         [self updateChrome];
@@ -129,9 +192,6 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 
 #pragma mark - 窗口尺寸
 
-/// 默认尺寸按屏幕算；恢复上次的位置时，如果窗口大到超出屏幕（换过显示器、
-/// 之前在大屏上最大化过），就折回一个舒服的大小并居中，避免一打开就满屏。
-/// 注意：setFrameAutosaveName: 自己也会把保存过的尺寸套回来，所以校正要放在它之后。
 - (void)applySensibleFrameToWindow:(NSWindow *)window {
     NSScreen *screen = [NSScreen mainScreen];
     if (screen == nil) {
@@ -174,6 +234,7 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
         [alert runModal];
         return;
     }
+    [self updateThumbnailBar];
     [self showCurrentWithDirection:0];
 }
 
@@ -182,15 +243,18 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     if (url == nil) { return; }
     self.canvas.canStep = self.imageSet.canStep;
     [self.canvas showURL:url direction:direction];
+    [self updateThumbnailBar];
     [self updateChrome];
     [self.window makeFirstResponder:self.canvas];
 }
 
 - (void)showPlaceholder {
-    [self.canvas showPlaceholderWithHint:@"把图片拖到这里\n或用 ⌘O 打开（← → 或双指左右滑动切换）"];
+    [self.canvas showPlaceholderWithHint:@"把图片或文件夹拖到这里\n← → 或双指左右滑动切换 · 空格关闭"];
     self.window.title = @"轻预览";
     self.window.subtitle = @"";
-    [self.titleView setDetailText:@"把图片拖进来，或按 ⌘O"];
+    [self.titleView setDetailText:@""];
+    [self updateThumbnailBar];
+    [self updateInfoPanel];
     [self.window makeFirstResponder:self.canvas];
 }
 
@@ -199,7 +263,11 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     panel.allowsMultipleSelection = YES;
     panel.canChooseDirectories = YES;
     panel.canChooseFiles = YES;
-    panel.allowedContentTypes = @[UTTypeImage];
+
+    NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObject:UTTypeImage];
+    UTType *jfifType = [UTType typeWithFilenameExtension:@"jfif"];
+    if (jfifType) { [types addObject:jfifType]; }
+    panel.allowedContentTypes = types;
 
     NSString *folder = [[NSUserDefaults standardUserDefaults] stringForKey:@"LightPreviewLastFolder"];
     if (folder.length > 0) {
@@ -231,8 +299,9 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 - (void)printOperationDidRun:(NSPrintOperation *)operation
                      success:(BOOL)success
                  contextInfo:(void *)contextInfo {
-    // 取消打印不用提示；纸张/缩放的选择由系统打印面板记住。
 }
+
+#pragma mark - 移到废纸篓 & 撤销
 
 - (void)moveCurrentToTrash:(id)sender {
     NSURL *url = self.imageSet.currentURL;
@@ -240,6 +309,7 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
         NSBeep();
         return;
     }
+    NSInteger originalIndex = self.imageSet.index;
 
     __weak typeof(self) weakSelf = self;
     [[NSWorkspace sharedWorkspace] recycleURLs:@[url] completionHandler:^(NSDictionary<NSURL *, NSURL *> *newURLs, NSError *error) {
@@ -256,6 +326,23 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
                 return;
             }
 
+            NSURL *trashedURL = newURLs[url];
+            if (trashedURL == nil) {
+                for (NSURL *key in newURLs) {
+                    if ([key.path isEqualToString:url.path]) {
+                        trashedURL = newURLs[key];
+                        break;
+                    }
+                }
+            }
+            if (trashedURL != nil) {
+                LPTrashRecord *rec = [[LPTrashRecord alloc] init];
+                rec.originalURL = url;
+                rec.trashedURL = trashedURL;
+                rec.originalIndex = originalIndex;
+                [strongSelf.trashUndoStack addObject:rec];
+            }
+
             [strongSelf.imageSet removeCurrentItem];
             if (strongSelf.imageSet.currentURL == nil) {
                 [strongSelf showPlaceholder];
@@ -266,8 +353,73 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     }];
 }
 
+- (void)undoMoveToTrash:(id)sender {
+    if (self.trashUndoStack.count == 0) {
+        NSBeep();
+        return;
+    }
+    LPTrashRecord *rec = self.trashUndoStack.lastObject;
+    NSError *error = nil;
+    BOOL ok = [[NSFileManager defaultManager] moveItemAtURL:rec.trashedURL
+                                                      toURL:rec.originalURL
+                                                      error:&error];
+    if (!ok) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"没能撤销删除";
+        alert.informativeText = error.localizedDescription ?: rec.originalURL.lastPathComponent;
+        alert.alertStyle = NSAlertStyleWarning;
+        [alert runModal];
+        return;
+    }
+
+    [self.trashUndoStack removeLastObject];
+    [self.imageSet insertItemAtURL:rec.originalURL index:rec.originalIndex];
+    [self showCurrentWithDirection:0];
+}
+
+#pragma mark - 面板 / 导航条 / 旋转
+
 - (void)toggleLiquidGlass:(id)sender {
     [self setLiquidGlassEnabled:!self.liquidGlassEnabled animated:YES];
+}
+
+- (void)toggleInfoPanel:(id)sender {
+    self.infoPanelVisible = !self.infoPanelVisible;
+    self.infoPanel.hidden = !self.infoPanelVisible;
+    if (self.infoPanelVisible) {
+        [self updateInfoPanel];
+    }
+}
+
+- (void)updateInfoPanel {
+    if (!self.infoPanelVisible) { return; }
+    [self.infoPanel updateWithMetadata:self.canvas.currentMetadata
+                       rotationDegrees:self.canvas.rotationDegrees];
+}
+
+- (void)toggleThumbnailBar:(id)sender {
+    self.thumbnailBarEnabled = !self.thumbnailBarEnabled;
+    [[NSUserDefaults standardUserDefaults] setBool:self.thumbnailBarEnabled forKey:LPThumbnailBarDefaultsKey];
+    [self updateThumbnailBar];
+}
+
+- (void)updateThumbnailBar {
+    BOOL shouldShow = self.thumbnailBarEnabled && (self.imageSet.count > 1);
+    self.thumbnailBar.hidden = !shouldShow;
+    self.canvas.bottomInset = shouldShow ? (LPThumbBarHeight + LPThumbBarBottomMargin + 8.0) : 0.0;
+    if (shouldShow) {
+        [self.thumbnailBar updateWithFiles:self.imageSet.files selectedIndex:self.imageSet.index];
+    }
+}
+
+- (void)rotateLeftAction:(id)sender {
+    [self.canvas rotateLeft];
+    [self updateInfoPanel];
+}
+
+- (void)rotateRightAction:(id)sender {
+    [self.canvas rotateRight];
+    [self updateInfoPanel];
 }
 
 - (void)revealInFinder:(id)sender {
@@ -279,7 +431,8 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 - (void)updateChrome {
     NSURL *url = self.imageSet.currentURL;
     if (url == nil) {
-        [self.titleView setDetailText:@"把图片拖进来，或按 ⌘O"];
+        [self.titleView setDetailText:@""];
+        [self.window.toolbar validateVisibleItems];
         return;
     }
 
@@ -293,12 +446,16 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     if (self.canvas.hasImage && !self.canvas.isFit) {
         [parts addObject:[NSString stringWithFormat:@"%ld%%", (long)self.canvas.zoomPercent]];
     }
+    if (self.canvas.rotationDegrees != 0) {
+        [parts addObject:[NSString stringWithFormat:@"%ld°", (long)self.canvas.rotationDegrees]];
+    }
     self.window.subtitle = [parts componentsJoinedByString:@" · "];
     self.window.representedURL = url;
 
     NSMutableArray<NSString *> *line = [NSMutableArray arrayWithObject:url.lastPathComponent];
     [line addObjectsFromArray:parts];
     [self.titleView setDetailText:[line componentsJoinedByString:@" · "]];
+    [self.window.toolbar validateVisibleItems];
 }
 
 #pragma mark - 菜单动作
@@ -313,18 +470,44 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 #pragma mark - NSMenuItemValidation
 
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem {
-    if (menuItem.action == @selector(printDocument:) || menuItem.action == @selector(moveCurrentToTrash:)) {
+    SEL action = menuItem.action;
+    if (action == @selector(printDocument:) || action == @selector(moveCurrentToTrash:) ||
+        action == @selector(rotateLeftAction:) || action == @selector(rotateRightAction:) ||
+        action == @selector(revealInFinder:)) {
         return self.canvas.hasImage;
     }
-    if (menuItem.action == @selector(toggleLiquidGlass:)) {
+    if (action == @selector(undoMoveToTrash:)) {
+        return self.trashUndoStack.count > 0;
+    }
+    if (action == @selector(toggleLiquidGlass:)) {
         menuItem.state = self.liquidGlassEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+        return YES;
+    }
+    if (action == @selector(toggleInfoPanel:)) {
+        menuItem.state = self.infoPanelVisible ? NSControlStateValueOn : NSControlStateValueOff;
+        return YES;
+    }
+    if (action == @selector(toggleThumbnailBar:)) {
+        menuItem.state = self.thumbnailBarEnabled ? NSControlStateValueOn : NSControlStateValueOff;
         return YES;
     }
     return YES;
 }
 
+/// 修复：完整校验所有工具栏按钮的可用状态。
 - (BOOL)validateToolbarItem:(NSToolbarItem *)item {
-    if ([item.itemIdentifier isEqualToString:LPItemPrint] || [item.itemIdentifier isEqualToString:LPItemTrash]) {
+    NSToolbarItemIdentifier identifier = item.itemIdentifier;
+    if ([identifier isEqualToString:LPItemPrevious] || [identifier isEqualToString:LPItemNext]) {
+        return self.imageSet.canStep;
+    }
+    if ([identifier isEqualToString:LPItemPrint] ||
+        [identifier isEqualToString:LPItemTrash] ||
+        [identifier isEqualToString:LPItemFit] ||
+        [identifier isEqualToString:LPItemActual] ||
+        [identifier isEqualToString:LPItemReveal] ||
+        [identifier isEqualToString:LPItemRotateLeft] ||
+        [identifier isEqualToString:LPItemRotateRight] ||
+        [identifier isEqualToString:LPItemInfo]) {
         return self.canvas.hasImage;
     }
     return YES;
@@ -349,22 +532,33 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 
 - (void)canvas:(LPImageCanvasView *)canvas didShowURL:(NSURL *)url {
     [self updateChrome];
+    [self updateInfoPanel];
 }
 
 - (void)canvasDidChangeZoom:(LPImageCanvasView *)canvas {
     [self updateChrome];
 }
 
+- (void)canvasRequestClose:(LPImageCanvasView *)canvas {
+    [self.window performClose:nil];
+}
+
+- (void)canvasRequestOpenPanel:(LPImageCanvasView *)canvas {
+    [self openDocument:nil];
+}
+
 #pragma mark - NSToolbarDelegate
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
-    return @[LPItemTitle, LPItemPrevious, LPItemNext, LPItemPrint, LPItemFit, LPItemActual,
-             LPItemReveal, LPItemTrash, LPItemGlass, NSToolbarFlexibleSpaceItemIdentifier];
+    return @[LPItemTitle, LPItemPrevious, LPItemNext, LPItemRotateLeft, LPItemRotateRight,
+             LPItemInfo, LPItemPrint, LPItemFit, LPItemActual, LPItemReveal, LPItemTrash,
+             LPItemGlass, NSToolbarFlexibleSpaceItemIdentifier];
 }
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-    return @[LPItemTitle, NSToolbarFlexibleSpaceItemIdentifier, LPItemPrevious, LPItemNext,
-             LPItemPrint, LPItemFit, LPItemActual, LPItemReveal, LPItemTrash, LPItemGlass];
+    return @[LPItemTitle, NSToolbarFlexibleSpaceItemIdentifier,
+             LPItemPrevious, LPItemNext, LPItemRotateLeft, LPItemRotateRight,
+             LPItemInfo, LPItemPrint, LPItemFit, LPItemActual, LPItemReveal, LPItemTrash, LPItemGlass];
 }
 
 - (NSToolbarItem *)toolbar:(NSToolbar *)toolbar
@@ -399,6 +593,27 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
         item.image = [self symbolNamed:@"chevron.forward"];
         item.target = self;
         item.action = @selector(nextImageAction:);
+    } else if ([itemIdentifier isEqualToString:LPItemRotateLeft]) {
+        item.label = @"左转";
+        item.paletteLabel = @"向左旋转";
+        item.toolTip = @"向左旋转 90°（⌘L）";
+        item.image = [self symbolNamed:@"rotate.left"];
+        item.target = self;
+        item.action = @selector(rotateLeftAction:);
+    } else if ([itemIdentifier isEqualToString:LPItemRotateRight]) {
+        item.label = @"右转";
+        item.paletteLabel = @"向右旋转";
+        item.toolTip = @"向右旋转 90°（⌥⌘R）";
+        item.image = [self symbolNamed:@"rotate.right"];
+        item.target = self;
+        item.action = @selector(rotateRightAction:);
+    } else if ([itemIdentifier isEqualToString:LPItemInfo]) {
+        item.label = @"信息";
+        item.paletteLabel = @"图片信息";
+        item.toolTip = @"图片信息（⌘I）";
+        item.image = [self symbolNamed:@"info.circle"];
+        item.target = self;
+        item.action = @selector(toggleInfoPanel:);
     } else if ([itemIdentifier isEqualToString:LPItemPrint]) {
         item.label = @"打印";
         item.paletteLabel = @"打印";
@@ -407,14 +622,14 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
         item.target = self;
         item.action = @selector(printDocument:);
     } else if ([itemIdentifier isEqualToString:LPItemFit]) {
-        item.label = @"适合窗口";
+        item.label = @"适合";
         item.paletteLabel = @"适合窗口";
         item.toolTip = @"适合窗口（⌘0）";
         item.image = [self symbolNamed:@"arrow.up.left.and.arrow.down.right"];
         item.target = self;
         item.action = @selector(zoomFitAction:);
     } else if ([itemIdentifier isEqualToString:LPItemActual]) {
-        item.label = @"实际大小";
+        item.label = @"1:1";
         item.paletteLabel = @"实际大小";
         item.toolTip = @"实际大小（⌘1）";
         item.image = [self symbolNamed:@"1.magnifyingglass"];
@@ -423,14 +638,14 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     } else if ([itemIdentifier isEqualToString:LPItemTrash]) {
         item.label = @"废纸篓";
         item.paletteLabel = @"移到废纸篓";
-        item.toolTip = @"把这张图移到废纸篓（⌘⌫）";
+        item.toolTip = @"移到废纸篓（⌘⌫，可 ⌘Z 撤销）";
         item.image = [self symbolNamed:@"trash"];
         item.target = self;
         item.action = @selector(moveCurrentToTrash:);
     } else if ([itemIdentifier isEqualToString:LPItemReveal]) {
-        item.label = @"显示位置";
+        item.label = @"位置";
         item.paletteLabel = @"在 Finder 中显示";
-        item.toolTip = @"在 Finder 中显示";
+        item.toolTip = @"在 Finder 中显示（⌘R）";
         item.image = [self symbolNamed:@"folder"];
         item.target = self;
         item.action = @selector(revealInFinder:);

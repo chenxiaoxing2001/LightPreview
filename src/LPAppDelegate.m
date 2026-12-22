@@ -73,7 +73,7 @@
 
 - (NSMenuItem *)itemWithTitle:(NSString *)title action:(SEL)action key:(NSString *)key {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key];
-    item.target = nil;   // 走响应链
+    item.target = nil;
     return item;
 }
 
@@ -100,15 +100,24 @@
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"文件"];
     [fileMenu addItem:[self itemWithTitle:@"打开…" action:@selector(openDocument:) key:@"o"]];
     [fileMenu addItem:[self itemWithTitle:@"打印…" action:@selector(printDocument:) key:@"p"]];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *trashItem = [self itemWithTitle:@"移到废纸篓"
                                          action:@selector(moveCurrentToTrash:)
                                             key:[NSString stringWithFormat:@"%C", (unichar)NSBackspaceCharacter]];
     trashItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     [fileMenu addItem:trashItem];
-    [fileMenu addItem:[NSMenuItem separatorItem]];
     [fileMenu addItem:[self itemWithTitle:@"关闭窗口" action:@selector(performClose:) key:@"w"]];
     fileMenuItem.submenu = fileMenu;
     [mainMenu addItem:fileMenuItem];
+
+    // 编辑
+    NSMenuItem *editMenuItem = [[NSMenuItem alloc] init];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+    [editMenu addItem:[self itemWithTitle:@"撤销移到废纸篓" action:@selector(undoMoveToTrash:) key:@"z"]];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [editMenu addItem:[self itemWithTitle:@"拷贝图片" action:@selector(copy:) key:@"c"]];
+    editMenuItem.submenu = editMenu;
+    [mainMenu addItem:editMenuItem];
 
     // 显示
     NSMenuItem *viewMenuItem = [[NSMenuItem alloc] init];
@@ -121,6 +130,13 @@
     [viewMenu addItem:[self itemWithTitle:@"放大" action:@selector(zoomInAction:) key:@"="]];
     [viewMenu addItem:[self itemWithTitle:@"缩小" action:@selector(zoomOutAction:) key:@"-"]];
     [viewMenu addItem:[NSMenuItem separatorItem]];
+    [viewMenu addItem:[self itemWithTitle:@"向左旋转 90°" action:@selector(rotateLeftAction:) key:@"l"]];
+    NSMenuItem *rotRight = [self itemWithTitle:@"向右旋转 90°" action:@selector(rotateRightAction:) key:@"r"];
+    rotRight.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [viewMenu addItem:rotRight];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    [viewMenu addItem:[self itemWithTitle:@"图片信息" action:@selector(toggleInfoPanel:) key:@"i"]];
+    [viewMenu addItem:[self itemWithTitle:@"显示缩略图栏" action:@selector(toggleThumbnailBar:) key:@"t"]];
     [viewMenu addItem:[self itemWithTitle:@"液态玻璃外观" action:@selector(toggleLiquidGlass:) key:@""]];
     [viewMenu addItem:[self itemWithTitle:@"反转滑动方向" action:@selector(toggleSwipeDirection:) key:@""]];
     [viewMenu addItem:[self itemWithTitle:@"在 Finder 中显示" action:@selector(revealInFinder:) key:@"r"]];

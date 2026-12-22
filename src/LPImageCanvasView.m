@@ -8,7 +8,7 @@
 
 static NSString *const LPInvertSwipeKey = @"LightPreviewInvertSwipe";
 
-/// 图片与窗口边缘之间留一点呼吸空间（和“预览”里图片四周的留白一致）。
+/// 图片与窗口边缘之间留一点呼吸空间。
 static const CGFloat LPContentPadding = 18.0;
 
 typedef NS_ENUM(NSInteger, LPDirection) {
@@ -19,26 +19,34 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
 @interface LPImageCanvasView () {
     LPImageLoader *_loader;
+    LPImageAsset *_currentAsset;
     NSURL *_currentURL;
-    CGSize _imageSize;
+    CGSize _imageSize;          // 原始像素尺寸
+    NSInteger _rotationSteps;   // 0=0°, 1=90° CW, 2=180°, 3=270° CW
     BOOL _hasImage;
     BOOL _isFit;
     CGFloat _scale;
     CGFloat _fitScale;
-    CGPoint _origin;
+    CGPoint _origin;            // 旋转后视觉边界框的左下角（相对画布，且加上 _bottomInset）
 
-    CGImageRef _cgImage;
     CALayer *_activeLayer;
     NSMutableArray<CALayer *> *_retiringLayers;
     NSUInteger _loadToken;
     LPDirection _pendingDirection;
 
-    CATextLayer *_messageLayer;
+    // 精致空状态
+    NSView *_placeholderView;
+    NSTextField *_placeholderHint;
+    NSButton *_placeholderOpenButton;
     BOOL _showsMessage;
+    CATextLayer *_messageLayer;
 
     CGSize _gestureAccum;
     BOOL _gestureSwitched;
     CFTimeInterval _lastSwitchTime;
+
+    NSPoint _lastDragPoint;
+    BOOL _isDraggingImage;
 }
 @end
 
@@ -48,39 +56,45 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
     if ((self = [super initWithFrame:frameRect])) {
-        _loader = [[LPImageLoader alloc] init];
-        _retiringLayers = [NSMutableArray array];
-        _scale = 1.0;
-        _fitScale = 1.0;
-        _drawsOpaqueBackground = YES;
-        self.wantsLayer = YES;
-        self.layer.masksToBounds = YES;
-        [self setupMessageLayer];
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-        [self updateBackground];
+        [self commonInit];
     }
     return self;
 }
 
 - (instancetype)initWithCoder:(NSCoder *)coder {
     if ((self = [super initWithCoder:coder])) {
-        _loader = [[LPImageLoader alloc] init];
-        _retiringLayers = [NSMutableArray array];
-        _scale = 1.0;
-        _fitScale = 1.0;
-        _drawsOpaqueBackground = YES;
-        self.wantsLayer = YES;
-        self.layer.masksToBounds = YES;
-        [self setupMessageLayer];
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-        [self updateBackground];
+        [self commonInit];
     }
     return self;
 }
 
+- (void)commonInit {
+    _loader = [[LPImageLoader alloc] init];
+    _retiringLayers = [NSMutableArray array];
+    _scale = 1.0;
+    _fitScale = 1.0;
+    _drawsOpaqueBackground = YES;
+    _bottomInset = 0.0;
+    _rotationSteps = 0;
+
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = YES;
+
+    [self setupMessageLayer];
+    [self setupPlaceholderView];
+    [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    [self updateBackground];
+}
+
+- (LPImageLoader *)loader {
+    return _loader;
+}
+
 - (BOOL)isFlipped { return NO; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)isOpaque { return YES; }
+
+/// 修复：玻璃模式下背景透明，不能硬编码返回 YES。
+- (BOOL)isOpaque { return _drawsOpaqueBackground; }
 
 - (void)setupMessageLayer {
     _messageLayer = [CATextLayer layer];
@@ -98,19 +112,95 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     [self.layer addSublayer:_messageLayer];
 }
 
+- (void)setupPlaceholderView {
+    _placeholderView = [[NSView alloc] initWithFrame:NSZeroRect];
+    _placeholderView.wantsLayer = YES;
+    _placeholderView.layer.cornerRadius = 20.0;
+    _placeholderView.layer.borderWidth = 0.75;
+    _placeholderView.hidden = YES;
+    _placeholderView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:@"photo.on.rectangle.angled" accessibilityDescription:nil];
+    if (@available(macOS 12.0, *)) {
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:40 weight:NSFontWeightLight];
+        symbol = [symbol imageWithSymbolConfiguration:cfg];
+    }
+    iconView.image = symbol;
+    iconView.contentTintColor = [NSColor secondaryLabelColor];
+    iconView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _placeholderHint = [[NSTextField alloc] initWithFrame:NSZeroRect];
+    _placeholderHint.stringValue = @"把图片或文件夹拖到这里\n← → / 双指左右滑动切换";
+    _placeholderHint.alignment = NSTextAlignmentCenter;
+    _placeholderHint.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightRegular];
+    _placeholderHint.textColor = [NSColor secondaryLabelColor];
+    _placeholderHint.bezeled = NO;
+    _placeholderHint.drawsBackground = NO;
+    _placeholderHint.editable = NO;
+    _placeholderHint.selectable = NO;
+    _placeholderHint.usesSingleLineMode = NO;
+    _placeholderHint.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _placeholderOpenButton = [NSButton buttonWithTitle:@"打开图片或文件夹…"
+                                                target:self
+                                                action:@selector(placeholderOpenClicked:)];
+    _placeholderOpenButton.bezelStyle = NSBezelStyleRounded;
+    _placeholderOpenButton.controlSize = NSControlSizeLarge;
+    _placeholderOpenButton.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSStackView *stack = [NSStackView stackViewWithViews:@[iconView, _placeholderHint, _placeholderOpenButton]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeCenterX;
+    stack.spacing = 14.0;
+    stack.edgeInsets = NSEdgeInsetsMake(28.0, 36.0, 26.0, 36.0);
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_placeholderView addSubview:stack];
+
+    [self addSubview:_placeholderView];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:_placeholderView.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:_placeholderView.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:_placeholderView.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:_placeholderView.trailingAnchor],
+        [_placeholderView.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_placeholderView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor constant:-10.0],
+        [_placeholderView.widthAnchor constraintGreaterThanOrEqualToConstant:300.0],
+    ]];
+}
+
+- (void)placeholderOpenClicked:(id)sender {
+    [self.delegate canvasRequestOpenPanel:self];
+}
+
 - (void)setDrawsOpaqueBackground:(BOOL)drawsOpaqueBackground {
     if (_drawsOpaqueBackground == drawsOpaqueBackground) { return; }
     _drawsOpaqueBackground = drawsOpaqueBackground;
     [self updateBackground];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setBottomInset:(CGFloat)bottomInset {
+    if (fabs(_bottomInset - bottomInset) < 0.5) { return; }
+    _bottomInset = bottomInset;
+    [self layoutImage];
 }
 
 - (void)updateBackground {
     BOOL opaque = _drawsOpaqueBackground;
+    NSAppearanceName name = [self.effectiveAppearance bestMatchFromAppearancesWithNames:
+                             @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    BOOL dark = [name isEqualToString:NSAppearanceNameDarkAqua];
+
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         self.layer.backgroundColor = opaque ? [NSColor windowBackgroundColor].CGColor : NULL;
         self->_messageLayer.foregroundColor = [NSColor secondaryLabelColor].CGColor;
+        self->_placeholderView.layer.backgroundColor = (dark ? [NSColor colorWithWhite:1.0 alpha:0.06]
+                                                             : [NSColor colorWithWhite:1.0 alpha:0.42]).CGColor;
+        self->_placeholderView.layer.borderColor = (dark ? [NSColor colorWithWhite:1.0 alpha:0.12]
+                                                         : [NSColor colorWithWhite:0.0 alpha:0.08]).CGColor;
         [CATransaction commit];
     }];
 }
@@ -132,28 +222,21 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
     _showsMessage = NO;
     _messageLayer.hidden = YES;
+    _placeholderView.hidden = YES;
 
-    CGImageRef cached = [_loader cachedImageForURL:url];
-    if (cached != NULL) {
-        [self presentImage:cached animated:animated];
+    LPImageAsset *cached = [_loader cachedAssetForURL:url];
+    if (cached != nil) {
+        [self presentAsset:cached animated:animated];
         [self prefetchNeighbors];
         return;
     }
 
     __weak typeof(self) weakSelf = self;
-    [_loader loadURL:url completion:^(CGImageRef image) {
+    [_loader loadAssetForURL:url completion:^(LPImageAsset * _Nullable asset) {
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            if (image) { CGImageRelease(image); }
-            return;
-        }
-        if (strongSelf->_loadToken != token) {
-            if (image) { CGImageRelease(image); }
-            return;
-        }
-        if (image) {
-            [strongSelf presentImage:image animated:animated];
-            CGImageRelease(image);
+        if (strongSelf == nil || strongSelf->_loadToken != token) { return; }
+        if (asset) {
+            [strongSelf presentAsset:asset animated:animated];
             [strongSelf prefetchNeighbors];
         } else {
             [strongSelf presentFailure:url];
@@ -171,43 +254,73 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     if (urls.count > 0) { [_loader prefetchURLs:urls]; }
 }
 
-- (void)presentImage:(CGImageRef)image animated:(BOOL)animated {
+- (CGSize)effectiveImageSize {
+    if (_rotationSteps % 2 == 1) {
+        return CGSizeMake(_imageSize.height, _imageSize.width);
+    }
+    return _imageSize;
+}
+
+- (void)presentAsset:(LPImageAsset *)asset animated:(BOOL)animated {
     _showsMessage = NO;
     _messageLayer.hidden = YES;
+    _placeholderView.hidden = YES;
 
-    if (_cgImage != NULL) { CGImageRelease(_cgImage); }
-    _cgImage = CGImageRetain(image);
-
+    _currentAsset = asset;
+    _rotationSteps = 0;
     _hasImage = YES;
-    _imageSize = CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image));
+    _imageSize = CGSizeMake(CGImageGetWidth(asset.image), CGImageGetHeight(asset.image));
     _isFit = YES;
-    _scale = LPFitScale(_imageSize, [self paddedViewSize]);
-    _origin = LPCenteredOrigin(_imageSize, [self imageAreaSize], _scale);
+
+    CGSize eff = [self effectiveImageSize];
+    _scale = LPFitScale(eff, [self paddedViewSize]);
+    CGPoint centered = LPCenteredOrigin(eff, [self imageAreaSize], _scale);
+    _origin = CGPointMake(centered.x, centered.y + _bottomInset);
 
     CALayer *newLayer = [CALayer layer];
-    newLayer.anchorPoint = CGPointZero;
-    newLayer.contents = (__bridge id)image;
+    // 使用中心锚点，方便无损旋转 90°/180°/270°
+    newLayer.anchorPoint = CGPointMake(0.5, 0.5);
+    newLayer.contents = (__bridge id)asset.image;
     newLayer.contentsGravity = kCAGravityResize;
     newLayer.minificationFilter = kCAFilterTrilinear;
     newLayer.magnificationFilter = kCAFilterLinear;
     newLayer.contentsScale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
-    newLayer.frame = [self imageRect];
-    if ([self imageHasAlpha:image]) {
+
+    if ([self imageHasAlpha:asset.image]) {
         [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
             newLayer.backgroundColor = [NSColor whiteColor].CGColor;
         }];
     }
     newLayer.shadowColor = [NSColor blackColor].CGColor;
-    newLayer.shadowOpacity = 0.18f;
-    newLayer.shadowRadius = 18.0;
+    newLayer.shadowOpacity = 0.20f;
+    newLayer.shadowRadius = 20.0;
     newLayer.shadowOffset = CGSizeMake(0, -1);
-    CGPathRef shadowPath = CGPathCreateWithRect(CGRectMake(0, 0, newLayer.frame.size.width, newLayer.frame.size.height), NULL);
-    newLayer.shadowPath = shadowPath;
-    CGPathRelease(shadowPath);
+
+    [self applyGeometryToLayer:newLayer];
+
+    // 动图（GIF / WebP / APNG）播放
+    if (asset.isAnimated && asset.frames.count > 1 && asset.totalDuration > 0) {
+        CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:@"contents"];
+        anim.values = asset.frames;
+        anim.calculationMode = kCAAnimationDiscrete;
+        anim.duration = asset.totalDuration;
+        anim.repeatCount = HUGE_VALF;
+        anim.removedOnCompletion = NO;
+
+        NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray arrayWithCapacity:asset.frameDurations.count];
+        NSTimeInterval elapsed = 0.0;
+        for (NSNumber *d in asset.frameDurations) {
+            [keyTimes addObject:@(elapsed / asset.totalDuration)];
+            elapsed += d.doubleValue;
+        }
+        anim.keyTimes = keyTimes;
+        [newLayer addAnimation:anim forKey:@"lp-animated-contents"];
+    }
 
     [self.layer addSublayer:newLayer];
 
     for (CALayer *old in _retiringLayers) {
+        [old removeAllAnimations];
         [old removeFromSuperlayer];
     }
     [_retiringLayers removeAllObjects];
@@ -215,6 +328,7 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     if (animated && _activeLayer != nil) {
         [_retiringLayers addObject:_activeLayer];
     } else if (_activeLayer != nil) {
+        [_activeLayer removeAllAnimations];
         [_activeLayer removeFromSuperlayer];
     }
     _activeLayer = newLayer;
@@ -229,29 +343,35 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
 - (void)showPlaceholderWithHint:(NSString *)hint {
     _currentURL = nil;
+    _currentAsset = nil;
     _loadToken += 1;
     _hasImage = NO;
     _imageSize = CGSizeZero;
-    if (_cgImage != NULL) { CGImageRelease(_cgImage); _cgImage = NULL; }
+    _rotationSteps = 0;
+
+    [_activeLayer removeAllAnimations];
     [_activeLayer removeFromSuperlayer];
     _activeLayer = nil;
 
-    _showsMessage = YES;
-    _messageLayer.hidden = NO;
-    _messageLayer.string = hint;
-    [self layoutMessageLayer];
+    _showsMessage = NO;
+    _messageLayer.hidden = YES;
+    _placeholderHint.stringValue = hint ?: @"把图片或文件夹拖到这里\n← → 或双指左右滑动切换";
+    _placeholderView.hidden = NO;
     [self.delegate canvas:self didShowURL:nil];
 }
 
 - (void)presentFailure:(NSURL *)url {
     _showsMessage = YES;
+    _placeholderView.hidden = YES;
     _messageLayer.hidden = NO;
     _messageLayer.string = [NSString stringWithFormat:@"无法显示这张图片\n%@", url.lastPathComponent];
     [self layoutMessageLayer];
 
     _hasImage = NO;
+    _currentAsset = nil;
     _imageSize = CGSizeZero;
-    if (_cgImage != NULL) { CGImageRelease(_cgImage); _cgImage = NULL; }
+    _rotationSteps = 0;
+    [_activeLayer removeAllAnimations];
     [_activeLayer removeFromSuperlayer];
     _activeLayer = nil;
     [self.delegate canvas:self didShowURL:url];
@@ -268,6 +388,7 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{
+        [retiring removeAllAnimations];
         [retiring removeFromSuperlayer];
         [self->_retiringLayers removeObjectIdenticalTo:retiring];
     }];
@@ -276,23 +397,23 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     CABasicAnimation *moveIn = [CABasicAnimation animationWithKeyPath:@"position"];
     moveIn.fromValue = [NSValue valueWithPoint:NSMakePoint(incomingEnd.x + sign * travel, incomingEnd.y)];
     moveIn.toValue = [NSValue valueWithPoint:NSMakePoint(incomingEnd.x, incomingEnd.y)];
-    moveIn.duration = 0.26;
+    moveIn.duration = 0.25;
     moveIn.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :0.8 :0.3 :1.0];
     [incoming addAnimation:moveIn forKey:@"slide-in"];
 
-    CGPoint retiringEnd = CGPointMake(retiringStart.x - sign * travel * 0.6, retiringStart.y);
+    CGPoint retiringEnd = CGPointMake(retiringStart.x - sign * travel * 0.55, retiringStart.y);
     retiring.position = retiringEnd;
     CABasicAnimation *moveOut = [CABasicAnimation animationWithKeyPath:@"position"];
     moveOut.fromValue = [NSValue valueWithPoint:NSMakePoint(retiringStart.x, retiringStart.y)];
     moveOut.toValue = [NSValue valueWithPoint:NSMakePoint(retiringEnd.x, retiringEnd.y)];
-    moveOut.duration = 0.26;
+    moveOut.duration = 0.25;
     moveOut.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.4 :0.0 :0.7 :0.2];
     [retiring addAnimation:moveOut forKey:@"slide-out"];
 
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     fade.fromValue = @1.0;
     fade.toValue = @0.0;
-    fade.duration = 0.2;
+    fade.duration = 0.20;
     [retiring addAnimation:fade forKey:@"fade-out"];
 
     [CATransaction commit];
@@ -311,7 +432,6 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     [self layoutMessageLayer];
 }
 
-/// 内容区顶部被标题栏/工具栏盖住的高度。
 - (CGFloat)topInset {
     if (self.window == nil) { return 0; }
     NSRect layout = [self.window contentLayoutRect];
@@ -321,10 +441,9 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     return inset;
 }
 
-/// 真正可以用来放图片的区域（去掉标题栏那一条）。
 - (CGSize)imageAreaSize {
     return CGSizeMake(MAX(NSWidth(self.bounds), 1.0),
-                      MAX(NSHeight(self.bounds) - [self topInset], 1.0));
+                      MAX(NSHeight(self.bounds) - [self topInset] - _bottomInset, 1.0));
 }
 
 - (CGSize)paddedViewSize {
@@ -336,19 +455,37 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 - (void)layoutImage {
     if (_imageSize.width <= 0 || _imageSize.height <= 0) { return; }
 
-    _fitScale = LPFitScale(_imageSize, [self paddedViewSize]);
+    CGSize eff = [self effectiveImageSize];
+    _fitScale = LPFitScale(eff, [self paddedViewSize]);
     if (_isFit) {
         _scale = _fitScale;
-        _origin = LPCenteredOrigin(_imageSize, [self imageAreaSize], _scale);
+        CGPoint c = LPCenteredOrigin(eff, [self imageAreaSize], _scale);
+        _origin = CGPointMake(c.x, c.y + _bottomInset);
     } else {
-        _origin = LPClampedOrigin(_origin, _imageSize, [self imageAreaSize], _scale);
+        CGPoint rel = CGPointMake(_origin.x, _origin.y - _bottomInset);
+        rel = LPClampedOrigin(rel, eff, [self imageAreaSize], _scale);
+        _origin = CGPointMake(rel.x, rel.y + _bottomInset);
     }
     [self applyFrameToActiveLayer];
     [self.delegate canvasDidChangeZoom:self];
 }
 
-- (CGRect)imageRect {
-    return CGRectMake(_origin.x, _origin.y, _imageSize.width * _scale, _imageSize.height * _scale);
+- (void)applyGeometryToLayer:(CALayer *)layer {
+    CGSize eff = [self effectiveImageSize];
+    CGFloat rawW = _imageSize.width * _scale;
+    CGFloat rawH = _imageSize.height * _scale;
+    CGFloat effW = eff.width * _scale;
+    CGFloat effH = eff.height * _scale;
+
+    layer.bounds = CGRectMake(0, 0, rawW, rawH);
+    layer.position = CGPointMake(_origin.x + effW / 2.0, _origin.y + effH / 2.0);
+    // 顺时针旋转：Quartz 非翻转坐标系里负角度为顺时针
+    CGFloat radians = -(_rotationSteps * (M_PI / 2.0));
+    layer.transform = CATransform3DMakeRotation(radians, 0.0, 0.0, 1.0);
+
+    CGPathRef path = CGPathCreateWithRect(layer.bounds, NULL);
+    layer.shadowPath = path;
+    CGPathRelease(path);
 }
 
 - (void)applyFrameToActiveLayer {
@@ -356,10 +493,7 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     if (layer == nil) { return; }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    layer.frame = [self imageRect];
-    CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, layer.frame.size.width, layer.frame.size.height), NULL);
-    layer.shadowPath = path;
-    CGPathRelease(path);
+    [self applyGeometryToLayer:layer];
     [CATransaction commit];
 }
 
@@ -375,20 +509,15 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     [self applyFrameToActiveLayer];
 }
 
-#pragma mark - 缩放
+#pragma mark - 缩放与旋转
 
 - (BOOL)hasImage { return _hasImage; }
-
-- (nullable CGImageRef)currentImage {
-    return _cgImage;
-}
-
-- (void)dealloc {
-    if (_cgImage != NULL) { CGImageRelease(_cgImage); }
-}
+- (nullable CGImageRef)currentImage { return _currentAsset ? _currentAsset.image : NULL; }
+- (nullable NSDictionary<NSString *, id> *)currentMetadata { return _currentAsset.metadata; }
 - (BOOL)isFit { return _isFit; }
 - (NSURL *)currentURL { return _currentURL; }
 - (BOOL)swipeInverted { return [[NSUserDefaults standardUserDefaults] boolForKey:LPInvertSwipeKey]; }
+- (NSInteger)rotationDegrees { return (_rotationSteps % 4) * 90; }
 
 - (NSInteger)zoomPercent {
     if (!_hasImage) { return 0; }
@@ -397,9 +526,10 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
 - (BOOL)canPan {
     if (!_hasImage) { return NO; }
+    CGSize eff = [self effectiveImageSize];
     CGSize area = [self imageAreaSize];
-    return (_imageSize.width * _scale > area.width + 1.0) ||
-           (_imageSize.height * _scale > area.height + 1.0);
+    return (eff.width * _scale > area.width + 1.0) ||
+           (eff.height * _scale > area.height + 1.0);
 }
 
 - (void)zoomToFit {
@@ -420,34 +550,94 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 - (void)setScale:(CGFloat)newScale aroundAnchor:(CGPoint)anchor {
     if (!_hasImage || _imageSize.width <= 0) { return; }
 
+    CGSize eff = [self effectiveImageSize];
     CGFloat clamped = LPClampScale(newScale);
-    CGPoint newOrigin = LPOriginKeepingAnchor(anchor, _origin, _scale, clamped);
+    CGPoint relAnchor = CGPointMake(anchor.x, anchor.y - _bottomInset);
+    CGPoint relOrigin = CGPointMake(_origin.x, _origin.y - _bottomInset);
+    CGPoint newRelOrigin = LPOriginKeepingAnchor(relAnchor, relOrigin, _scale, clamped);
     _scale = clamped;
-    _origin = newOrigin;
+    _origin = CGPointMake(newRelOrigin.x, newRelOrigin.y + _bottomInset);
 
-    _fitScale = LPFitScale(_imageSize, [self paddedViewSize]);
+    _fitScale = LPFitScale(eff, [self paddedViewSize]);
     if (clamped <= _fitScale + 0.001) {
         _isFit = YES;
         [self layoutImage];
     } else {
         _isFit = NO;
-        _origin = LPClampedOrigin(_origin, _imageSize, [self imageAreaSize], _scale);
+        CGPoint clampedRel = LPClampedOrigin(newRelOrigin, eff, [self imageAreaSize], _scale);
+        _origin = CGPointMake(clampedRel.x, clampedRel.y + _bottomInset);
         [self applyFrameToActiveLayer];
         [self.delegate canvasDidChangeZoom:self];
     }
+}
+
+- (void)rotateLeft {
+    if (!_hasImage) { return; }
+    _rotationSteps = (_rotationSteps + 3) % 4;
+    _isFit = YES;
+    [self layoutImage];
+}
+
+- (void)rotateRight {
+    if (!_hasImage) { return; }
+    _rotationSteps = (_rotationSteps + 1) % 4;
+    _isFit = YES;
+    [self layoutImage];
+}
+
+- (void)resetRotation {
+    if (_rotationSteps == 0) { return; }
+    _rotationSteps = 0;
+    _isFit = YES;
+    [self layoutImage];
+}
+
+#pragma mark - 拷贝
+
+- (void)copy:(id)sender {
+    if (!_hasImage || _currentAsset == nil) {
+        NSBeep();
+        return;
+    }
+    NSImage *nsImg = [[NSImage alloc] initWithCGImage:_currentAsset.image
+                                                 size:NSMakeSize(CGImageGetWidth(_currentAsset.image),
+                                                                 CGImageGetHeight(_currentAsset.image))];
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    [pb writeObjects:@[nsImg]];
 }
 
 #pragma mark - 鼠标 / 触控板
 
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
-    if (event.clickCount == 2) {
+    if (event.clickCount == 2 && _hasImage) {
         if (_isFit && fabs(_scale - 1.0) > 0.001) {
             [self zoomToActualSize];
         } else {
             [self zoomToFit];
         }
+        return;
     }
+    if (!_isFit && [self canPan]) {
+        _isDraggingImage = YES;
+        _lastDragPoint = [self convertPoint:event.locationInWindow fromView:nil];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!_isDraggingImage || _isFit || ![self canPan]) { return; }
+    NSPoint now = [self convertPoint:event.locationInWindow fromView:nil];
+    CGPoint rel = CGPointMake(_origin.x + (now.x - _lastDragPoint.x),
+                              (_origin.y - _bottomInset) + (now.y - _lastDragPoint.y));
+    rel = LPClampedOrigin(rel, [self effectiveImageSize], [self imageAreaSize], _scale);
+    _origin = CGPointMake(rel.x, rel.y + _bottomInset);
+    _lastDragPoint = now;
+    [self applyFrameToActiveLayer];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    _isDraggingImage = NO;
 }
 
 - (void)magnifyWithEvent:(NSEvent *)event {
@@ -461,13 +651,12 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 - (void)scrollWheel:(NSEvent *)event {
     if (!_hasImage) { return; }
 
-    // 放大状态下，滚动优先用于平移
     if (!_isFit && [self canPan]) {
-        CGPoint before = _origin;
-        _origin.x -= event.scrollingDeltaX;
-        _origin.y += event.scrollingDeltaY;
-        _origin = LPClampedOrigin(_origin, _imageSize, [self imageAreaSize], _scale);
-        if (!CGPointEqualToPoint(before, _origin)) {
+        CGPoint relBefore = CGPointMake(_origin.x, _origin.y - _bottomInset);
+        CGPoint relAfter = CGPointMake(relBefore.x - event.scrollingDeltaX, relBefore.y + event.scrollingDeltaY);
+        relAfter = LPClampedOrigin(relAfter, [self effectiveImageSize], [self imageAreaSize], _scale);
+        if (!CGPointEqualToPoint(relBefore, relAfter)) {
+            _origin = CGPointMake(relAfter.x, relAfter.y + _bottomInset);
             [self applyFrameToActiveLayer];
             return;
         }
@@ -483,15 +672,12 @@ typedef NS_ENUM(NSInteger, LPDirection) {
                      momentum:event.momentumPhase];
 }
 
-/// 双指左右滑动：累计横向位移，超过阈值且明显是横向手势时切图。
-/// 单独拆出来是为了能脱离真实触控板做验证。
 - (void)handleGestureDeltaX:(CGFloat)dx
                      deltaY:(CGFloat)dy
                       phase:(NSEventPhase)phase
                    momentum:(NSEventPhase)momentum {
     if (momentum != NSEventPhaseNone) { return; }
 
-    // 普通鼠标滚轮 / 不报告 phase 的设备
     if (phase == NSEventPhaseNone) {
         if (fabs(dx) >= 40.0 && fabs(dx) > fabs(dy) * 1.5) {
             [self stepFromUser:(dx > 0 ? 1 : -1)];
@@ -521,7 +707,6 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     }
 }
 
-/// 系统把“在页面之间轻扫”识别为 swipe 事件时走这里。
 - (void)swipeWithEvent:(NSEvent *)event {
     if (!_hasImage || [self canPan]) { return; }
     CGFloat dx = event.deltaX;
@@ -542,6 +727,9 @@ typedef NS_ENUM(NSInteger, LPDirection) {
 
 - (void)keyDown:(NSEvent *)event {
     switch (event.keyCode) {
+        case 49:    // Space 快速关闭窗口
+            [self.delegate canvasRequestClose:self];
+            return;
         case 123:   // ←
             [self stepFromUser:-1];
             return;
@@ -583,7 +771,8 @@ typedef NS_ENUM(NSInteger, LPDirection) {
         return self.canStep;
     }
     if (action == @selector(zoomFitAction:) || action == @selector(zoomActualAction:) ||
-        action == @selector(zoomInAction:) || action == @selector(zoomOutAction:)) {
+        action == @selector(zoomInAction:) || action == @selector(zoomOutAction:) ||
+        action == @selector(copy:)) {
         return _hasImage;
     }
     return YES;
