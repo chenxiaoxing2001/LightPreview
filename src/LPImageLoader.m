@@ -80,7 +80,13 @@ static const NSInteger LPMaxAnimationDimension = 1600;
     if ((self = [super init])) {
         _cache = [[NSCache alloc] init];
         _cache.countLimit = limit;
-        _cache.totalCostLimit = 512 * 1024 * 1024;
+        // 常见的大照片解码后每张可能占 80–200 MB；要同时留住当前图、前后两张预取图和
+        // 刚看过的几张，否则每翻几张就重新解码。上限随物理内存自适应，低内存机器仍从紧。
+        unsigned long long physical = [NSProcessInfo processInfo].physicalMemory;
+        unsigned long long byMemory = physical / 8;
+        byMemory = MAX(byMemory, 384ULL * 1024 * 1024);
+        byMemory = MIN(byMemory, 1024ULL * 1024 * 1024);
+        _cache.totalCostLimit = (NSUInteger)byMemory;
 
         _thumbCache = [[NSCache alloc] init];
         _thumbCache.countLimit = 180;

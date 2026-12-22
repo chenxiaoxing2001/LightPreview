@@ -47,6 +47,7 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 @property (nonatomic, strong) LPInfoPanelView *infoPanel;
 @property (nonatomic, strong) LPThumbnailBarView *thumbnailBar;
 @property (nonatomic, strong) NSLayoutConstraint *thumbBarWidthConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *thumbBarPreferredWidthConstraint;
 @property (nonatomic, strong) LPImageSet *imageSet;
 @property (nonatomic, strong) NSMutableArray<LPTrashRecord *> *trashUndoStack;
 @property (nonatomic, assign) BOOL liquidGlassEnabled;
@@ -122,11 +123,18 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
         [_containerView addSubview:_thumbnailBar];
 
         _thumbBarWidthConstraint = [_thumbnailBar.widthAnchor constraintLessThanOrEqualToAnchor:_containerView.widthAnchor constant:-32.0];
+        // 低于 NSLayoutPriorityWindowSizeStayPut：宽度只随窗口收缩，不能反过来把窗口撑大。
+        _thumbBarPreferredWidthConstraint = [_thumbnailBar.widthAnchor constraintEqualToConstant:_thumbnailBar.preferredWidth];
+        _thumbBarPreferredWidthConstraint.priority = NSLayoutPriorityWindowSizeStayPut - 1;
+        NSLayoutConstraint *fillWidth = [_thumbnailBar.widthAnchor constraintEqualToAnchor:_containerView.widthAnchor constant:-32.0];
+        fillWidth.priority = NSLayoutPriorityWindowSizeStayPut - 2;
         [NSLayoutConstraint activateConstraints:@[
             [_thumbnailBar.centerXAnchor constraintEqualToAnchor:_containerView.centerXAnchor],
             [_thumbnailBar.bottomAnchor constraintEqualToAnchor:_containerView.bottomAnchor constant:-LPThumbBarBottomMargin],
             [_thumbnailBar.heightAnchor constraintEqualToConstant:LPThumbBarHeight],
             _thumbBarWidthConstraint,
+            _thumbBarPreferredWidthConstraint,
+            fillWidth,
         ]];
 
         window.delegate = self;
@@ -409,6 +417,10 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
     self.canvas.bottomInset = shouldShow ? (LPThumbBarHeight + LPThumbBarBottomMargin + 8.0) : 0.0;
     if (shouldShow) {
         [self.thumbnailBar updateWithFiles:self.imageSet.files selectedIndex:self.imageSet.index];
+        self.thumbBarPreferredWidthConstraint.constant = self.thumbnailBar.preferredWidth;
+        [self.containerView layoutSubtreeIfNeeded];
+        // updateWithFiles 首次设置选中项时底栏宽度还没更新，布局完成后重新居中当前缩略图。
+        [self.thumbnailBar setSelectedIndex:self.imageSet.index animated:NO];
     }
 }
 
@@ -664,6 +676,13 @@ static NSToolbarItemIdentifier const LPItemGlass = @"LightPreview.glass";
 }
 
 #pragma mark - NSWindowDelegate
+
+- (void)windowDidResize:(NSNotification *)notification {
+    if (!self.thumbnailBar.hidden) {
+        [self.containerView layoutSubtreeIfNeeded];
+        [self.thumbnailBar setSelectedIndex:self.imageSet.index animated:NO];
+    }
+}
 
 - (void)windowWillClose:(NSNotification *)notification {
     [NSApp terminate:nil];

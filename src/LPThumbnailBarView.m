@@ -26,6 +26,10 @@ static const CGFloat LPThumbBarPaddingV = 7.0;
 
 @implementation LPThumbnailBarView
 
+- (CGFloat)preferredWidth {
+    return self.files.count > 0 ? NSWidth(self.documentView.frame) + LPThumbBarPaddingH * 2.0 : 0.0;
+}
+
 - (instancetype)initWithFrame:(NSRect)frameRect loader:(LPImageLoader *)loader {
     if ((self = [super initWithFrame:frameRect])) {
         _loader = loader;

@@ -383,8 +383,13 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     CGFloat travel = MAX(self.bounds.size.width, 160.0);
     CGFloat sign = (direction == LPDirectionBackward) ? -1.0 : 1.0;
 
+    // 连按方向键或连续滑动时，上一张可能还没滑完。先记下它此刻实际显示的位置和透明度，
+    // 再从当前状态衔接退场，避免跳到终点或闪回全不透明。
+    CALayer *retiringPresentation = retiring.presentationLayer;
+    CGPoint retiringStart = retiringPresentation ? retiringPresentation.position : retiring.position;
+    CGFloat retiringOpacity = retiringPresentation ? retiringPresentation.opacity : retiring.opacity;
+    [retiring removeAllAnimations];
     CGPoint incomingEnd = incoming.position;
-    CGPoint retiringStart = retiring.position;
 
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{
@@ -397,23 +402,34 @@ typedef NS_ENUM(NSInteger, LPDirection) {
     CABasicAnimation *moveIn = [CABasicAnimation animationWithKeyPath:@"position"];
     moveIn.fromValue = [NSValue valueWithPoint:NSMakePoint(incomingEnd.x + sign * travel, incomingEnd.y)];
     moveIn.toValue = [NSValue valueWithPoint:NSMakePoint(incomingEnd.x, incomingEnd.y)];
-    moveIn.duration = 0.25;
+    // 比按键节流间隔 0.22s 略短，让连续翻页的每次过渡都有机会完整播完。
+    moveIn.duration = 0.20;
     moveIn.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :0.8 :0.3 :1.0];
     [incoming addAnimation:moveIn forKey:@"slide-in"];
 
+    CABasicAnimation *fadeIn = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fadeIn.fromValue = @0.0;
+    fadeIn.toValue = @1.0;
+    fadeIn.duration = 0.18;
+    fadeIn.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [incoming addAnimation:fadeIn forKey:@"fade-in"];
+
     CGPoint retiringEnd = CGPointMake(retiringStart.x - sign * travel * 0.55, retiringStart.y);
     retiring.position = retiringEnd;
+    // 动画结束后图层还要留到退场事务完成。把模型透明度也设为 0，避免淡出动画先结束时
+    // 图层按模型值闪回完全不透明，留下一下边缘闪白。
+    retiring.opacity = 0.0f;
     CABasicAnimation *moveOut = [CABasicAnimation animationWithKeyPath:@"position"];
     moveOut.fromValue = [NSValue valueWithPoint:NSMakePoint(retiringStart.x, retiringStart.y)];
     moveOut.toValue = [NSValue valueWithPoint:NSMakePoint(retiringEnd.x, retiringEnd.y)];
-    moveOut.duration = 0.25;
+    moveOut.duration = 0.20;
     moveOut.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.4 :0.0 :0.7 :0.2];
     [retiring addAnimation:moveOut forKey:@"slide-out"];
 
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    fade.fromValue = @1.0;
+    fade.fromValue = @(retiringOpacity);
     fade.toValue = @0.0;
-    fade.duration = 0.20;
+    fade.duration = moveOut.duration;
     [retiring addAnimation:fade forKey:@"fade-out"];
 
     [CATransaction commit];

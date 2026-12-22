@@ -147,10 +147,10 @@ static const CGFloat LPToolbarRowOffset = -3.0;
     CGFloat width = MAX(NSWidth(self.bounds), LPTitleViewWidth);
     if (width < 20.0) { return; }
 
-    // 三块文字统一按基线对齐：先取「轻预览」的大写字高算出一条视觉中线，
-    // 再把各自的基线压在这条线上，字号不同也不会显得一高一低。
+    // 三块文字统一按基线对齐：让「轻预览」的大写字高在标题行里垂直居中，
+    // 再把版本号和文件名的基线都落在同一条线上，字号不同也不会显得一高一低。
     NSFont *brandFont = self.brandLabel.font;
-    CGFloat baseline = round((height + brandFont.capHeight) / 2.0);
+    CGFloat baseline = round((height - brandFont.capHeight) / 2.0);
 
     [self.brandLabel sizeToFit];
     NSSize brandSize = self.brandLabel.frame.size;
@@ -178,8 +178,9 @@ static const CGFloat LPToolbarRowOffset = -3.0;
                        baseline:(CGFloat)baseline
                            left:(CGFloat)left {
     CGFloat lineHeight = ceil(font.ascender - font.descender);
-    CGFloat y = baseline - font.ascender;
-    return NSMakeRect(left, round(y), width, lineHeight);
+    // 字框底边到基线的距离是 -descender，字号不同的字框不能直接共用同一个底边。
+    CGFloat y = baseline + font.descender;
+    return NSMakeRect(left, y, width, lineHeight);
 }
 
 - (void)viewDidChangeEffectiveAppearance {
